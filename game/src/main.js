@@ -7,6 +7,10 @@
 import { SPECIES, ZONES, RARITY_NAMES, RARITY_COLORS, UPGRADES, QUESTS } from './species.js';
 import { VIEW_W, VIEW_H, SURFACE_Y, ZONE_Y, depthToY, drawSky, drawSea, drawBoat, drawFish, drawLure, rr } from './sea-art.js';
 import { ensureAudio, sfx } from './audio.js';
+import {
+  FEVER_COMBO, FEVER_MULT, feverActive, LURE_CABINET, lureUnlocked,
+  equippedLure, lureZoneBonus, recordTrophy, trophyRows, rivalBoard, tallyTonight,
+} from './night-extras.js';
 
 const canvas = document.getElementById('sea');
 const ctx = canvas.getContext('2d');
@@ -29,9 +33,9 @@ const save = loadSave();
 function loadSave() {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) return { coins: 120, tiers: { rod: 0, line: 0, sonar: 0, lure: 0 }, log: {}, nights: 1, ...JSON.parse(raw) };
+    if (raw) return { coins: 120, tiers: { rod: 0, line: 0, sonar: 0, lure: 0 }, log: {}, nights: 1, trophies: {}, lureId: 'tin-spoon', ...JSON.parse(raw) };
   } catch { /* fresh save below */ }
-  return { coins: 120, tiers: { rod: 0, line: 0, sonar: 0, lure: 0 }, log: {}, nights: 1 };
+  return { coins: 120, tiers: { rod: 0, line: 0, sonar: 0, lure: 0 }, log: {}, nights: 1, trophies: {}, lureId: 'tin-spoon' };
 }
 function persist() {
   try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* private mode */ }
@@ -49,6 +53,8 @@ const game = {
   caughtTonight: 0,
   earnedTonight: 0,
   abyssTonight: 0,
+  landedTonight: [], // {species, coins} per fish — feeds Tonight's Catch panel
+  nightClock: 0, // seconds fished tonight; drives the rival leaderboard
   combo: 0,
   bestCombo: 0,
   lureDepth: 34, // metres
@@ -111,7 +117,7 @@ function spawnFish(zoneIdx) {
 }
 function stockSea() {
   game.fish = [];
-  for (let z = 0; z < 3; z++) for (let i = 0; i < 5; i++) game.fish.push(spawnFish(z));
+  for (let z = 0; z < 3; z++) for (let i = 0; i < 7; i++) game.fish.push(spawnFish(z));
 }
 stockSea();
 
@@ -189,7 +195,8 @@ function landFish() {
   game.combo += 1;
   game.bestCombo = Math.max(game.bestCombo, game.combo);
   const comboMult = 1 + Math.min(game.combo - 1, 8) * 0.06;
-  const coins = Math.round(sp.coins * (0.65 + sizeFrac * 0.9) * (perfect ? 1.25 : 1) * comboMult);
+  const fever = feverActive(game.combo);
+  const coins = Math.round(sp.coins * (0.65 + sizeFrac * 0.9) * (perfect ? 1.25 : 1) * comboMult * (fever ? FEVER_MULT : 1));
   const isNew = !save.log[sp.id];
   const prevBest = save.log[sp.id]?.best ?? 0;
   save.log[sp.id] = {
@@ -199,8 +206,13 @@ function landFish() {
   save.coins += coins;
   game.caughtTonight += 1;
   game.earnedTonight += coins;
+  game.landedTonight.push({ species: sp, coins });
+  const newTrophy = recordTrophy(save, sp, weight);
+  if (game.combo === FEVER_COMBO) {
+    banner('🔥 FEVER! ×2 COINS', 'Keep the streak alive — one escape ends it', '#ff9a3a', 3);
+  }
   if (sp.zone === 2) game.abyssTonight += 1;
-  game.lastCatch = { species: sp, weight, length, coins, perfect, isNew, record: weight > prevBest && !isNew };
+  game.lastCatch = { species: sp, weight, length, coins, perfect, isNew, record: weight > prevBest && !isNew, fever, newTrophy };
   game.mode = 'caught';
   game.fight = null;
   game.fish = game.fish.filter((f) => f !== fish);
@@ -229,6 +241,7 @@ function loseFish(reason) {
 function update(dt) {
   game.t += dt;
   const t = game.t;
+  if (game.mode !== 'title') game.nightClock += dt;
 
   // Weather drifts between calm / wind / storm.
   game.weatherTimer -= dt;
@@ -291,6 +304,7 @@ function update(dt) {
 }
 
 function updateFishing(dt) {
+  if (game.shot) return; // staged screenshot: hold the pose, no surprise bite
   const up = game.keys.has('ArrowUp') || game.keys.has('KeyW');
   const down = game.keys.has('ArrowDown') || game.keys.has('KeyS');
   const left = game.keys.has('ArrowLeft') || game.keys.has('KeyA');
@@ -321,7 +335,7 @@ function updateFishing(dt) {
   }
   const weatherBite = game.weather === 'storm' ? 0.65 : game.weather === 'wind' ? 0.85 : 1.1;
   if (nearest && nearestD < 240) {
-    game.interest += dt * biteRate() * weatherBite * (1.25 - nearestD / 240) * (nearest.species.rarity >= 3 ? 0.55 : 1);
+    game.interest += dt * biteRate() * lureZoneBonus(save, zone) * weatherBite * (1.25 - nearestD / 240) * (nearest.species.rarity >= 3 ? 0.55 : 1);
     game.nibbleTimer -= dt;
     if (game.interest > 0.45 && game.nibbleTimer <= 0) {
       game.nibbleTimer = randRange(0.5, 1.1);
@@ -423,7 +437,12 @@ function drawHUD() {
   x += pill(x, 14, `🌙 Night ${game.night}`) + 10;
   const wIcon = game.weather === 'storm' ? '⛈️ Storm' : game.weather === 'wind' ? '🌬️ Windy' : '✨ Calm';
   x += pill(x, 14, wIcon) + 10;
-  if (game.combo >= 2) pill(x, 14, `🔥 Combo ×${game.combo}`, 'rgba(94,44,8,0.85)', '#ffd9a0');
+  if (game.combo >= 2) {
+    const fever = feverActive(game.combo);
+    pill(x, 14, fever ? `🔥 FEVER ×${game.combo} · 2× COINS` : `🔥 Combo ×${game.combo}`,
+      fever ? 'rgba(140,52,4,0.92)' : 'rgba(94,44,8,0.85)', fever ? '#ffe2b0' : '#ffd9a0');
+  }
+  button('board', VIEW_W - 392, 14, 130, 44, '🏆 Board');
   button('shop', VIEW_W - 252, 14, 112, 44, '🛒 Shop');
   button('log', VIEW_W - 128, 14, 112, 44, '📖 Log');
 
@@ -494,6 +513,50 @@ function drawHUD() {
     ctx.fillText(`${done ? '✅' : '▢'} ${q.text}  ${Math.min(metrics[q.metric], q.goal)}/${q.goal}`, VIEW_W - 340, qy + 14);
     qy += 24;
   }
+
+  drawTonightPanel();
+}
+
+// Tonight's Catch: species rows + counts + coins — the night's worth,
+// always on screen so the haul is counted at a glance.
+function drawTonightPanel() {
+  const rows = tallyTonight(game.landedTonight).slice(0, 5);
+  const x = 16, w = 308;
+  const h = 64 + Math.max(rows.length, 1) * 34 + 40;
+  const y = VIEW_H - 70 - h;
+  ctx.fillStyle = 'rgba(5,20,40,0.86)';
+  rr(ctx, x, y, w, h, 16);
+  ctx.fill();
+  ctx.strokeStyle = feverActive(game.combo) ? '#ff9a3a' : 'rgba(255,210,122,0.65)';
+  ctx.lineWidth = 2.2;
+  ctx.stroke();
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = '900 19px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`🧺 TONIGHT'S CATCH · ${game.caughtTonight} fish`, x + 16, y + 30);
+  let ry = y + 62;
+  if (!rows.length) {
+    ctx.fillStyle = '#9fc4de';
+    ctx.font = '700 16px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('The crate is empty — drop the lure!', x + 16, ry);
+    ry += 34;
+  }
+  for (const row of rows) {
+    drawFish(ctx, row.species, x + 42, ry - 6, 56, 1, game.t, { swimSpeed: 2.4 });
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(`${row.species.name} ×${row.count}`, x + 82, ry);
+    ctx.fillStyle = '#ffd24a';
+    ctx.textAlign = 'right';
+    ctx.fillText(`🪙 ${row.coins.toLocaleString()}`, x + w - 16, ry);
+    ctx.textAlign = 'left';
+    ry += 34;
+  }
+  ctx.strokeStyle = 'rgba(255,210,122,0.4)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath(); ctx.moveTo(x + 16, ry - 12); ctx.lineTo(x + w - 16, ry - 12); ctx.stroke();
+  ctx.fillStyle = '#ffd24a';
+  ctx.font = '900 19px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`Night's worth  🪙 ${game.earnedTonight.toLocaleString()}`, x + 16, ry + 16);
 }
 
 function drawBanner() {
@@ -606,7 +669,7 @@ function drawCaughtCard() {
   ctx.textAlign = 'center';
   ctx.fillStyle = RARITY_COLORS[sp.rarity];
   ctx.font = '900 24px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText(c.isNew ? '✨ NEW SPECIES! ✨' : c.record ? '🏆 NEW RECORD!' : '🎣 LANDED!', VIEW_W / 2, y + 48);
+  ctx.fillText(c.isNew ? '✨ NEW SPECIES! ✨' : c.newTrophy ? '🏆 NEW ZONE TROPHY!' : c.record ? '🏆 NEW RECORD!' : '🎣 LANDED!', VIEW_W / 2, y + 48);
   // The fish itself, large, with glow.
   drawFish(ctx, sp, VIEW_W / 2 + 26, y + 168, 236, 1, game.t, { swimSpeed: 3.4 });
   ctx.fillStyle = '#ffffff';
@@ -623,7 +686,7 @@ function drawCaughtCard() {
   ctx.fillText(sp.blurb, VIEW_W / 2, y + 372);
   ctx.font = '900 34px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#ffd24a';
-  ctx.fillText(`+${c.coins.toLocaleString()} 🪙`, VIEW_W / 2, y + 420);
+  ctx.fillText(`+${c.coins.toLocaleString()} 🪙${c.fever ? '  🔥 FEVER ×2' : ''}`, VIEW_W / 2, y + 420);
   ctx.textAlign = 'left';
   button('continue', VIEW_W / 2 - 150, y + h + 22, 300, 54, '🎣 Keep Fishing', { fill: '#14532e', stroke: '#35b85e', size: 23 });
 }
@@ -643,15 +706,17 @@ function drawPanel() {
   ctx.stroke();
   ctx.fillStyle = '#ffffff';
   ctx.font = '900 32px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText(game.panelTab === 'shop' ? '🛒 Dockside Shop' : '📖 Collection Log', x + 34, y + 52);
+  ctx.fillText(game.panelTab === 'shop' ? '🛒 Dockside Shop' : game.panelTab === 'log' ? '📖 Collection Log' : '🏆 Night Board — Rivals, Trophies & Lures', x + 34, y + 52);
   ctx.font = '800 22px "Segoe UI", system-ui, sans-serif';
   ctx.fillStyle = '#ffd24a';
   ctx.fillText(`🪙 ${save.coins.toLocaleString()}`, x + w - 210, y + 52);
   button('tab-shop', x + 34, y + 70, 150, 42, '🛒 Shop', { fill: game.panelTab === 'shop' ? '#14532e' : undefined });
   button('tab-log', x + 196, y + 70, 150, 42, '📖 Log', { fill: game.panelTab === 'log' ? '#14532e' : undefined });
+  button('tab-rivals', x + 358, y + 70, 196, 42, '🏆 Night Board', { fill: game.panelTab === 'rivals' ? '#14532e' : undefined });
   button('close-panel', x + w - 150, y + 70, 116, 42, '✖ Close');
   if (game.panelTab === 'shop') drawShop(x, y, w, h);
-  else drawLog(x, y, w, h);
+  else if (game.panelTab === 'log') drawLog(x, y, w, h);
+  else drawNightBoard(x, y, w, h);
 }
 
 function drawShop(x, y, w, h) {
@@ -698,7 +763,11 @@ function drawShop(x, y, w, h) {
   });
   ctx.fillStyle = '#9fc4de';
   ctx.font = '700 17px "Segoe UI", system-ui, sans-serif';
-  ctx.fillText(`Tonight so far: ${game.caughtTonight} fish · ${game.earnedTonight.toLocaleString()} coins earned · best combo ×${game.bestCombo}`, x + 34, y + h - 24);
+  ctx.fillText(`Tonight so far: ${game.caughtTonight} fish · ${game.earnedTonight.toLocaleString()} coins earned · best combo ×${game.bestCombo}`, x + 34, y + h - 48);
+  const board = rivalBoard(game.night, Math.min(1, 0.18 + game.nightClock / 900 + game.caughtTonight * 0.045), game.earnedTonight, game.caughtTonight);
+  const myRank = board.find((r) => r.player)?.rank ?? 5;
+  ctx.fillStyle = '#ffd97a';
+  ctx.fillText(`🏆 Night Board: you're #${myRank} of ${board.length} · lure equipped: ${equippedLure(save).name} · press R for rivals, trophies & lure cabinet`, x + 34, y + h - 22);
 }
 
 function drawLog(x, y, w, h) {
@@ -726,6 +795,103 @@ function drawLog(x, y, w, h) {
     ctx.fillText(rec
       ? `${RARITY_NAMES[sp.rarity]} · ×${rec.count} · best ${rec.best.toFixed(2)} kg`
       : `${ZONES[sp.zone].name} · ${RARITY_NAMES[sp.rarity]}`, cx + 122, cy + 54);
+  });
+}
+
+// Night Board: live rival leaderboard (left), zone trophies (right top),
+// collectible lure cabinet with equip buttons (right bottom).
+function drawNightBoard(x, y, w, h) {
+  const progress = Math.min(1, 0.18 + game.nightClock / 900 + game.caughtTonight * 0.045);
+  const board = rivalBoard(game.night, progress, game.earnedTonight, game.caughtTonight);
+  const lx = x + 34, lw = 500;
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = '900 21px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`🌙 TONIGHT'S RACE · Night ${game.night}`, lx, y + 146);
+  board.forEach((row, i) => {
+    const ry = y + 158 + i * 54;
+    ctx.fillStyle = row.player ? 'rgba(255,210,74,0.18)' : 'rgba(255,255,255,0.06)';
+    rr(ctx, lx, ry, lw, 46, 14);
+    ctx.fill();
+    ctx.strokeStyle = row.player ? '#ffd24a' : 'rgba(150,210,245,0.3)';
+    ctx.lineWidth = row.player ? 2.6 : 1.6;
+    ctx.stroke();
+    ctx.fillStyle = row.rank === 1 ? '#ffd24a' : '#cfeaff';
+    ctx.font = '900 26px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(row.rank === 1 ? '👑' : `#${row.rank}`, lx + 16, ry + 32);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '900 20px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(row.player ? 'YOU · Deep Current' : `${row.name} · ${row.boat}`, lx + 74, ry + 22);
+    ctx.font = '700 14.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#9fc4de';
+    ctx.fillText(row.player ? 'lantern captain' : row.flair, lx + 74, ry + 40);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#ffd24a';
+    ctx.font = '900 20px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(`🪙 ${row.coins.toLocaleString()}`, lx + lw - 16, ry + 22);
+    ctx.font = '700 14.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#cfeaff';
+    ctx.fillText(`${row.fish} fish`, lx + lw - 16, ry + 40);
+    ctx.textAlign = 'left';
+  });
+  // Zone trophies.
+  const rx = lx + lw + 34, rw = w - (rx - x) - 34;
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = '900 21px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('🏆 ZONE TROPHIES', rx, y + 146);
+  trophyRows(save).forEach((row, i) => {
+    const ry = y + 158 + i * 54;
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    rr(ctx, rx, ry, rw, 46, 14);
+    ctx.fill();
+    ctx.strokeStyle = row.species ? RARITY_COLORS[row.species.rarity] : 'rgba(150,180,205,0.3)';
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    if (row.species) drawFish(ctx, row.species, rx + 52, ry + 23, 70, 1, game.t, { swimSpeed: 2.4 });
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '800 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(row.species ? `${row.species.name} · ${row.weight.toFixed(2)} kg` : 'No trophy yet', rx + 104, ry + 21);
+    ctx.font = '700 14px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = '#9fc4de';
+    ctx.fillText(`heaviest of the ${row.zone}`, rx + 104, ry + 39);
+  });
+
+  ctx.fillStyle = '#9fc4de';
+  ctx.font = '700 15.5px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText('Beat Old Bram before dawn — FEVER streaks pay double!', rx, y + 158 + 3 * 54 + 24);
+
+  // Lure cabinet: 8 collectible lures, click an unlocked one to equip.
+  const cy = y + 456;
+  ctx.fillStyle = '#ffd97a';
+  ctx.font = '900 21px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(`✨ LURE CABINET · equipped: ${equippedLure(save).name}`, lx, cy);
+  const colW = (w - 68 - 3 * 14) / 4;
+  LURE_CABINET.forEach((lure, i) => {
+    const cx = lx + (i % 4) * (colW + 14);
+    const cyy = cy + 12 + Math.floor(i / 4) * 76;
+    const unlocked = lureUnlocked(lure, save);
+    const equipped = save.lureId === lure.id;
+    ctx.fillStyle = equipped ? 'rgba(255,210,74,0.16)' : 'rgba(255,255,255,0.05)';
+    rr(ctx, cx, cyy, colW, 68, 14);
+    ctx.fill();
+    ctx.strokeStyle = equipped ? '#ffd24a' : unlocked ? RARITY_COLORS[lure.rarity] : 'rgba(150,180,205,0.28)';
+    ctx.lineWidth = equipped ? 2.8 : 1.8;
+    ctx.stroke();
+    ctx.font = '22px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(unlocked ? '🪝' : '🔒', cx + 12, cyy + 32);
+    ctx.fillStyle = unlocked ? '#ffffff' : '#7e97ac';
+    ctx.font = '800 16.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(lure.name, cx + 44, cyy + 30);
+    ctx.font = '700 13.5px "Segoe UI", system-ui, sans-serif';
+    ctx.fillStyle = unlocked ? RARITY_COLORS[lure.rarity] : '#5e768c';
+    ctx.fillText(unlocked ? `${RARITY_NAMES[lure.rarity]} · ${lure.note}` : lure.unlockText, cx + 14, cyy + 56);
+    if (unlocked && !equipped) button(`lure-${lure.id}`, cx + colW - 86, cyy + 8, 74, 30, 'Equip', { size: 14 });
+    if (equipped) {
+      ctx.fillStyle = '#ffd24a';
+      ctx.font = '900 14px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText('★ ON', cx + colW - 12, cyy + 28);
+      ctx.textAlign = 'left';
+    }
   });
 }
 
@@ -855,6 +1021,21 @@ function draw() {
   ctx.globalAlpha = 1;
 
   if (game.mode !== 'title') drawHUD();
+  // FEVER: warm golden vignette + rising embers while the streak burns.
+  if (feverActive(game.combo) && game.mode !== 'title') {
+    const vg = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.42, VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.95);
+    vg.addColorStop(0, 'rgba(255,140,40,0)');
+    vg.addColorStop(1, `rgba(255,110,26,${0.2 + 0.05 * Math.sin(t * 5)})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    if (rand() < 0.6) {
+      game.particles.push({
+        x: rand() * VIEW_W, y: VIEW_H + 6, vx: randRange(-14, 14), vy: randRange(-95, -55),
+        life: randRange(0.9, 1.6), maxLife: 1.6, color: pick(['#ffb35a', '#ffd24a', '#ff8a3a']),
+        gravity: -26, r: randRange(1.8, 3.6),
+      });
+    }
+  }
   drawBanner();
   if (game.mode === 'title') drawTitle();
   if (game.mode === 'caught') drawCaughtCard();
@@ -881,6 +1062,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !e.repeat) pressAction();
   if (e.code === 'KeyB') openPanel('shop');
   if (e.code === 'KeyL') openPanel('log');
+  if (e.code === 'KeyR') openPanel('rivals');
   if (e.code === 'Escape' && game.mode === 'panel') closePanel();
   if (e.code === 'Enter' && game.mode === 'caught') game.mode = 'fishing';
 });
@@ -916,6 +1098,16 @@ function handleButton(id) {
   if (id === 'start') { game.mode = 'fishing'; sfx.cast(); }
   else if (id === 'shop' || id === 'tab-shop') openPanel('shop');
   else if (id === 'log' || id === 'tab-log') openPanel('log');
+  else if (id === 'board' || id === 'tab-rivals') openPanel('rivals');
+  else if (id.startsWith('lure-')) {
+    const lure = LURE_CABINET.find((l) => l.id === id.slice(5));
+    if (lure && lureUnlocked(lure, save)) {
+      save.lureId = lure.id;
+      banner('LURE EQUIPPED', `${lure.name} — ${lure.note}`, RARITY_COLORS[lure.rarity], 2);
+      sfx.buy();
+      persist();
+    }
+  }
   else if (id === 'close-panel') closePanel();
   else if (id === 'continue') { game.mode = 'fishing'; sfx.cast(); }
   else if (id.startsWith('buy-')) {
@@ -942,24 +1134,57 @@ function stageShot(name) {
   game.caughtTonight = 9;
   game.earnedTonight = 964;
   game.abyssTonight = 2;
-  game.combo = 5;
-  game.bestCombo = 5;
+  game.combo = 6; // FEVER burning on the cover
+  game.bestCombo = 6;
+  game.nightClock = 420;
   game.weather = 'calm';
+  const byId = (id) => SPECIES.find((s) => s.id === id);
+  game.landedTonight = [
+    { species: byId('ember-snapper'), coins: 268 },
+    { species: byId('moon-mackerel'), coins: 171 },
+    { species: byId('abyss-gulper'), coins: 214 },
+    { species: byId('abyss-gulper'), coins: 186 },
+    { species: byId('coral-bream'), coins: 63 },
+    { species: byId('coral-bream'), coins: 58 },
+    { species: byId('dusk-lantern'), coins: 4 },
+  ];
+  save.trophies = {
+    0: { speciesId: 'moon-mackerel', weight: 4.82 },
+    1: { speciesId: 'storm-marlin', weight: 14.6 },
+    2: { speciesId: 'ghost-ray', weight: 9.35 },
+  };
+  save.lureId = 'ember-shrimp';
+  for (const id of ['silver-dart', 'kelp-perch', 'coral-bream', 'tide-runner', 'moon-mackerel', 'dusk-lantern', 'violet-ribbon', 'glass-hatchet', 'ember-snapper', 'abyss-gulper', 'starfall-angler', 'ghost-ray']) {
+    save.log[id] = { count: 3, best: 2.4 };
+  }
   if (name === 'reel') {
     game.mode = 'reeling';
-    const marlin = SPECIES.find((s) => s.id === 'storm-marlin');
-    const fish = { species: marlin, x: 780, y: 300, dir: -1, size: 134, phase: 1.2, speed: 0, revealed: 0, wobble: 1 };
-    game.fish = game.fish.filter((f) => f.species.zone !== 1).concat([fish]);
+    const marlin = byId('storm-marlin');
+    const fish = { species: marlin, x: 905, y: 228, dir: -1, size: 148, phase: 1.2, speed: 0, revealed: 0, wobble: 1 };
+    // Pose a full glowing cross-section around the leap.
+    const pose = [
+      ['silver-dart', 120, 268, 1], ['kelp-perch', 250, 322, 1], ['coral-bream', 440, 296, -1],
+      ['tide-runner', 1000, 348, -1], ['moon-mackerel', 580, 338, 1],
+      ['dusk-lantern', 420, 452, 1], ['violet-ribbon', 760, 500, -1], ['glass-hatchet', 980, 448, -1],
+      ['ember-snapper', 560, 540, 1],
+      ['abyss-gulper', 430, 668, 1], ['starfall-angler', 700, 700, -1], ['ghost-ray', 940, 656, -1],
+      ['void-serpent', 620, 748, 1],
+    ];
+    game.fish = pose.map(([id, x, y, dir]) => ({
+      species: byId(id), x, y, dir, size: 96 + byId(id).rarity * 14,
+      phase: x * 0.01, speed: 0, revealed: 9, wobble: 1,
+    })).concat([fish]);
     game.fight = {
       fish, perfect: true, distance: 9, tension: 66,
       stamina: 38, surgeTimer: 9, surging: 0, leap: 0,
       startX: 900, startY: 430,
-      stagePos: { x: 952, y: 322, angle: -0.38 },
+      stagePos: { x: 905, y: 228, angle: -0.42 },
     };
     game.lureDepth = 118;
-    banner('PERFECT HOOK! +25% value', 'Storm Marlin · Epic', '#ffd24a', 999);
-    burst(952, SURFACE_Y + 2, 52, '#dff2ff', 250, 420, 1.25, 3.9);
-    burst(880, SURFACE_Y - 26, 26, '#bfe2f6', 170, 330, 1.1, 3);
+    banner('PERFECT HOOK! +25% value', 'Storm Marlin · Epic · FEVER ×2 coins', '#ffd24a', 999);
+    burst(905, SURFACE_Y + 4, 90, '#eaf6ff', 320, 460, 1.4, 4.2);
+    burst(830, SURFACE_Y - 20, 44, '#bfe2f6', 220, 380, 1.25, 3.4);
+    burst(990, SURFACE_Y - 8, 40, '#ffd9a0', 200, 360, 1.2, 3.2);
   } else if (name === 'deep') {
     game.mode = 'fishing';
     game.lureDepth = 238;
@@ -969,31 +1194,36 @@ function stageShot(name) {
     game.interest = 0.62;
     game.rings.push({ x: BOAT_X, y: SURFACE_Y + 16, r: 430, max: 830 });
     game.rings.push({ x: BOAT_X, y: SURFACE_Y + 16, r: 640, max: 830 });
-    // Pose abyss fish around the lure, revealed with tags.
-    const abyss = game.fish.filter((f) => f.species.zone === 2);
-    const spots = [[560, 640], [980, 612], [700, 726], [1060, 706], [430, 706]];
-    abyss.forEach((f, i) => {
-      f.x = spots[i][0]; f.y = spots[i][1];
-      f.dir = f.x < game.lureX ? 1 : -1;
-      f.revealed = 9;
-      f.size = Math.max(f.size, 104);
-    });
+    // Deterministic sonar tableau: every zone tagged, abyss giants
+    // circling the glowing lure, nothing hidden behind the panels.
+    const pose = [
+      ['silver-dart', 150, 272, 1], ['kelp-perch', 330, 330, 1], ['coral-bream', 560, 286, -1],
+      ['tide-runner', 820, 322, -1], ['moon-mackerel', 1040, 282, -1],
+      ['dusk-lantern', 520, 492, 1], ['violet-ribbon', 740, 512, -1], ['glass-hatchet', 1000, 458, -1],
+      ['ember-snapper', 600, 548, 1], ['storm-marlin', 930, 552, -1],
+      ['abyss-gulper', 470, 692, 1], ['starfall-angler', 620, 724, 1], ['ghost-ray', 930, 668, -1],
+      ['void-serpent', 860, 758, -1],
+    ];
+    game.fish = pose.map(([id, x, y, dir]) => ({
+      species: byId(id), x, y, dir, size: 104 + byId(id).rarity * 16,
+      phase: x * 0.01, speed: 0, revealed: 9, wobble: 1,
+    }));
     banner('🕳️ MIDNIGHT ABYSS', 'Sonar lit — something huge is circling the lure', '#7affc8', 999);
   } else if (name === 'shop') {
     game.mode = 'panel';
     game.panelTab = 'shop';
-    save.tiers = { rod: 1, line: 1, sonar: 2, lure: 1 };
-    for (const id of ['silver-dart', 'kelp-perch', 'coral-bream', 'tide-runner', 'dusk-lantern', 'violet-ribbon', 'glass-hatchet', 'abyss-gulper', 'starfall-angler']) {
-      save.log[id] = { count: 3, best: 2.4 };
-    }
+    save.coins = 2484;
+    save.tiers = { rod: 2, line: 2, sonar: 3, lure: 2 };
   } else if (name === 'legend') {
     game.mode = 'caught';
-    const lev = SPECIES.find((s) => s.id === 'aurora-leviathan');
-    game.lastCatch = { species: lev, weight: 31.46, length: 212, coins: 2850, perfect: true, isNew: true, record: false };
-    game.combo = 6;
-    burst(VIEW_W / 2, 300, 70, '#7affc8', 260, 120, 1.8, 3.4);
-    burst(VIEW_W / 2, 300, 46, '#ffd24a', 210, 140, 1.7, 3);
-    burst(VIEW_W / 2, 300, 40, '#c88aff', 180, 130, 1.6, 2.8);
+    const lev = byId('aurora-leviathan');
+    game.lastCatch = { species: lev, weight: 31.46, length: 212, coins: 5700, perfect: true, isNew: true, record: false, fever: true, newTrophy: true };
+    game.combo = 7;
+    burst(VIEW_W / 2, 300, 110, '#7affc8', 320, 120, 1.9, 3.8);
+    burst(VIEW_W / 2, 300, 80, '#ffd24a', 260, 140, 1.8, 3.4);
+    burst(VIEW_W / 2, 300, 64, '#c88aff', 220, 130, 1.7, 3.1);
+    burst(VIEW_W / 2 - 320, 420, 44, '#9fe8ff', 190, 160, 1.6, 3);
+    burst(VIEW_W / 2 + 320, 420, 44, '#ffb35a', 190, 160, 1.6, 3);
   }
 }
 if (game.shot) stageShot(game.shot);

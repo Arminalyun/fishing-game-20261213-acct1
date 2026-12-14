@@ -62,23 +62,39 @@ export function drawSky(ctx, t, stars, weather) {
   ctx.quadraticCurveTo(900, 182, 830, SURFACE_Y);
   ctx.closePath();
   ctx.fill();
-  // A tiny lighthouse on the right headland, beam sweeping.
-  const lx = 1152, ly = 128;
-  ctx.fillStyle = '#12263f';
-  ctx.fillRect(lx - 5, ly, 10, 34);
-  ctx.fillStyle = '#ffd97a';
-  ctx.beginPath(); ctx.arc(lx, ly - 3, 4.5, 0, Math.PI * 2); ctx.fill();
-  const beamA = Math.sin(t * 0.35) * 0.5 - 2.75;
-  const beam = ctx.createLinearGradient(lx, ly, lx + Math.cos(beamA) * 320, ly + Math.sin(beamA) * 320);
-  beam.addColorStop(0, 'rgba(255,226,150,0.30)');
-  beam.addColorStop(1, 'rgba(255,226,150,0)');
-  ctx.fillStyle = beam;
+  // A striped lighthouse on the right headland, beam sweeping the water.
+  const lx = 1152, ly = 118;
+  ctx.fillStyle = '#16283e';
   ctx.beginPath();
-  ctx.moveTo(lx, ly - 3);
-  ctx.lineTo(lx + Math.cos(beamA - 0.07) * 320, ly + Math.sin(beamA - 0.07) * 320);
-  ctx.lineTo(lx + Math.cos(beamA + 0.07) * 320, ly + Math.sin(beamA + 0.07) * 320);
-  ctx.closePath();
-  ctx.fill();
+  ctx.moveTo(lx - 13, ly + 52); ctx.lineTo(lx - 8, ly); ctx.lineTo(lx + 8, ly); ctx.lineTo(lx + 13, ly + 52);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#e8e2d4';
+  ctx.fillRect(lx - 10.5, ly + 14, 21, 9);
+  ctx.fillRect(lx - 12, ly + 32, 24, 9);
+  ctx.fillStyle = '#c84a3a';
+  ctx.beginPath();
+  ctx.moveTo(lx - 11, ly); ctx.lineTo(lx, ly - 16); ctx.lineTo(lx + 11, ly);
+  ctx.closePath(); ctx.fill();
+  const lampGlow = ctx.createRadialGradient(lx, ly - 4, 1, lx, ly - 4, 34);
+  lampGlow.addColorStop(0, 'rgba(255,236,170,0.95)');
+  lampGlow.addColorStop(1, 'rgba(255,236,170,0)');
+  ctx.fillStyle = lampGlow;
+  ctx.fillRect(lx - 34, ly - 38, 68, 68);
+  ctx.fillStyle = '#ffeeb0';
+  ctx.beginPath(); ctx.arc(lx, ly - 4, 6, 0, Math.PI * 2); ctx.fill();
+  const beamA = Math.sin(t * 0.35) * 0.42 - 2.8;
+  for (const spread of [0.16, 0.07]) {
+    const beam = ctx.createLinearGradient(lx, ly, lx + Math.cos(beamA) * 460, ly + Math.sin(beamA) * 460);
+    beam.addColorStop(0, spread > 0.1 ? 'rgba(255,226,150,0.13)' : 'rgba(255,232,170,0.34)');
+    beam.addColorStop(1, 'rgba(255,226,150,0)');
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly - 4);
+    ctx.lineTo(lx + Math.cos(beamA - spread) * 460, ly + Math.sin(beamA - spread) * 460);
+    ctx.lineTo(lx + Math.cos(beamA + spread) * 460, ly + Math.sin(beamA + spread) * 460);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   // The moon, high right, with halo and crater shading.
   const mx = 1058, my = 74, mr = 40;
@@ -131,7 +147,7 @@ export function drawSea(ctx, t, plankton, weather) {
   for (let i = 0; i < 7; i++) {
     const rx = 620 + i * 105 + Math.sin(t * 0.22 + i * 1.7) * 16;
     const grad = ctx.createLinearGradient(rx, SURFACE_Y, rx - 130, ZONE_Y[2]);
-    grad.addColorStop(0, `rgba(190,228,255,${0.13 - i * 0.012})`);
+    grad.addColorStop(0, `rgba(190,228,255,${0.2 - i * 0.018})`);
     grad.addColorStop(1, 'rgba(190,228,255,0)');
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -159,7 +175,7 @@ export function drawSea(ctx, t, plankton, weather) {
     }
     ctx.fillStyle = 'rgba(4,18,36,0.45)';
     const w = ctx.measureText(labels[z]).width + 22;
-    const labelX = 14;
+    const labelX = 338; // clear of the Tonight's Catch panel on the left
     const labelY = z === 0 ? ZONE_Y[1] - 42 : ZONE_Y[z] + 10; // shallows label sits low, clear of boat + cards
     rr(ctx, labelX, labelY, w, 27, 13);
     ctx.fill();
@@ -226,13 +242,28 @@ export function drawSea(ctx, t, plankton, weather) {
   ctx.strokeStyle = 'rgba(200,235,255,0.85)';
   ctx.lineWidth = 2.4;
   ctx.stroke();
-  for (let i = 0; i < 46; i++) {
-    const gy = SURFACE_Y + 8 + i * 4.6;
-    const spread = 26 + i * 3.4;
-    const gx = 1058 + Math.sin(i * 12.9898) * spread + Math.sin(t * 2.2 + i * 1.3) * 9;
-    ctx.globalAlpha = Math.max(0, 0.55 - i * 0.011) * (0.6 + 0.4 * Math.sin(t * 3 + i * 2.7));
-    ctx.fillStyle = '#eaf6ff';
-    ctx.fillRect(gx - 9 - i * 0.22, gy, 18 + i * 0.44, 2.2);
+  for (let i = 0; i < 64; i++) {
+    const gy = SURFACE_Y + 8 + i * 4.4;
+    const spread = 30 + i * 4.2;
+    const gx = 1058 + Math.sin(i * 12.9898) * spread + Math.sin(t * 2.2 + i * 1.3) * 10;
+    ctx.globalAlpha = Math.max(0, 0.72 - i * 0.01) * (0.6 + 0.4 * Math.sin(t * 3 + i * 2.7));
+    ctx.fillStyle = '#f2faff';
+    ctx.fillRect(gx - 12 - i * 0.3, gy, 24 + i * 0.6, 2.6);
+  }
+  ctx.globalAlpha = 1;
+
+  // Rising bubble columns from the abyss vents + kelp beds.
+  ctx.strokeStyle = 'rgba(200,238,255,0.55)';
+  ctx.lineWidth = 1.4;
+  for (let i = 0; i < 42; i++) {
+    const bx = 120 + ((i * 173) % 1040) + Math.sin(t * 1.6 + i * 2.1) * 7;
+    const rise = ((t * (16 + (i % 5) * 5) + i * 97) % 430);
+    const by = VIEW_H - 40 - rise;
+    if (by < SURFACE_Y + 14) continue;
+    ctx.globalAlpha = 0.16 + 0.3 * (rise / 430);
+    ctx.beginPath();
+    ctx.arc(bx, by, 1.8 + (i % 4) * 1.1, 0, Math.PI * 2);
+    ctx.stroke();
   }
   ctx.globalAlpha = 1;
 }
@@ -246,6 +277,7 @@ export function drawBoat(ctx, t, bx, rodBend, weather) {
   ctx.save();
   ctx.translate(bx, by);
   ctx.rotate(tilt);
+  ctx.scale(1.14, 1.14); // hero boat, readable at thumbnail size
 
   // Hull with wood planks and a painted stripe.
   const hull = ctx.createLinearGradient(0, -26, 0, 34);
@@ -404,7 +436,7 @@ export function drawBoat(ctx, t, bx, rodBend, weather) {
   }
   ctx.restore();
   // Convert tip back to world space (rotation is tiny; good enough for line).
-  return { x: bx + tipX, y: by + tipY, lanternX: bx - 82, lanternY: by - 88 };
+  return { x: bx + tipX * 1.14, y: by + tipY * 1.14, lanternX: bx - 82 * 1.14, lanternY: by - 88 * 1.14 };
 }
 
 // One fish, drawn facing +x when dir=1. size = body length in px.
